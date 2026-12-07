@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF Toolkit</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+<style>
+:root{--bg:#eef2f5;--panel:#fff;--ink:#14202b;--mute:#5d6b78;--line:#d3dce4;--acc:#0f766e;--acc-ink:#fff;--err:#b4321f;--drop:#e3f1ef}
+@media (prefers-color-scheme:dark){:root{--bg:#10171d;--panel:#18222b;--ink:#e8eef3;--mute:#93a3b1;--line:#2c3a46;--acc:#2bb5a8;--acc-ink:#06201d;--err:#ff8a75;--drop:#173a37}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Segoe UI",system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:32px 20px 64px}
+h1{font-size:2rem;margin:0 0 4px;letter-spacing:-.02em}
+.sub{color:var(--mute);margin:0 0 24px}
+nav{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+nav button{border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:10px 16px;border-radius:8px;font:inherit;cursor:pointer}
+nav button[aria-selected=true]{background:var(--acc);color:var(--acc-ink);border-color:var(--acc)}
+section{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:24px}
+#drop{border:2px dashed var(--line);border-radius:10px;padding:36px 16px;text-align:center;cursor:pointer;color:var(--mute)}
+#drop.over{background:var(--drop);border-color:var(--acc)}
+#drop strong{color:var(--ink)}
+ul{list-style:none;margin:16px 0 0;padding:0}
+li{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
+li span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+li small{color:var(--mute)}
+li button{border:1px solid var(--line);background:transparent;color:var(--ink);border-radius:6px;padding:2px 9px;cursor:pointer;font:inherit}
+.opts{margin-top:16px;display:grid;gap:10px}
+label{display:grid;gap:4px;color:var(--mute);font-size:.9rem}
+input[type=text],select{font:inherit;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+.go{margin-top:20px;width:100%;padding:13px;border:0;border-radius:8px;background:var(--acc);color:var(--acc-ink);font:inherit;font-weight:600;cursor:pointer}
+.go:disabled{opacity:.45;cursor:not-allowed}
+#msg{margin-top:14px;min-height:1.5em}
+#msg.err{color:var(--err)}
+#msg a{color:var(--acc);font-weight:600}
+button:focus-visible,#drop:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.note{color:var(--mute);font-size:.85rem;margin-top:20px}
+</style>
+</head>
+<body>
+<main>
+  <h1>PDF Toolkit</h1>
+  <p class="sub">Merge, split, rotate and build PDFs. Everything runs in your browser; your files never leave your computer.</p>
+  <nav id="tabs" role="tablist"></nav>
+  <section>
+    <div id="drop" tabindex="0" role="button"><strong id="dropTitle"></strong><br><span id="dropHint"></span></div>
+    <input id="file" type="file" hidden>
+    <ul id="list"></ul>
+    <div class="opts" id="opts"></div>
+    <button class="go" id="go" disabled></button>
+    <div id="msg" role="status"></div>
+  </section>
+  <p class="note">Needs an internet connection the first time the page loads (it fetches the pdf-lib library).</p>
+</main>
+<script>
+const { PDFDocument, degrees } = PDFLib;
+const $ = id => document.getElementById(id);
+let files = [], tool = 'merge';
+
+const TOOLS = {
+  merge:  { label:'Merge PDF', accept:'.pdf,application/pdf', multi:true,  go:'Merge PDFs', hint:'Drop two or more PDFs here, or click to choose', opts:'' },
+  split:  { label:'Split PDF', accept:'.pdf,application/pdf', multi:false, go:'Create new PDF', hint:'Drop one PDF here, or click to choose',
+            opts:`<label>Pages (for example 1-3, 5, 8-)<input type="text" id="ranges" value="1"></label>
+                  <label>What to do with those pages<select id="mode"><option value="keep">Keep only these pages</option><option value="remove">Remove these pages</option></select></label>` },
+  rotate: { label:'Rotate PDF', accept:'.pdf,application/pdf', multi:false, go:'Rotate PDF', hint:'Drop one PDF here, or click to choose',
+            opts:`<label>Rotation<select id="angle"><option value="90">90° clockwise</option><option value="180">180°</option><option value="270">90° counter-clockwise</option></select></label>` },
+  images: { label:'Images to PDF', accept:'image/*', multi:true, go:'Create PDF', hint:'Drop JPG or PNG images here, or click to choose', opts:'' }
+};
+
+function setTool(t){
+  tool = t; files = [];
+  const c = TOOLS[t];
+  $('tabs').innerHTML = Object.entries(TOOLS).map(([k,v]) =>
+    `<button role="tab" aria-selected="${k===t}" data-t="${k}">${v.label}</button>`).join('');
+  $('dropTitle').textContent = c.label;
+  $('dropHint').textContent = c.hint;
+  $('file').accept = c.accept; $('file').multiple = c.multi;
+  $('opts').innerHTML = c.opts; $('go').textContent = c.go;
+  say(''); render();
+}
+$('tabs').onclick = e => { const b = e.target.closest('button'); if (b) setTool(b.dataset.t); };
+
+function say(html, err){ const m = $('msg'); m.className = err ? 'err' : ''; m.innerHTML = html; }
+const size = n => n > 1048576 ? (n/1048576).toFixed(1)+' MB' : Math.max(1,Math.round(n/1024))+' KB';
+
+function render(){
+  $('list').innerHTML = files.map((f,i) =>
+    `<li><span>${esc(f.name)} <small>${size(f.size)}</small></span>
+      ${TOOLS[tool].multi ? `<button data-a="up" data-i="${i}" aria-label="Move up">↑</button><button data-a="down" data-i="${i}" aria-label="Move down">↓</button>` : ''}
+      <button data-a="del" data-i="${i}" aria-label="Remove">✕</button></li>`).join('');
+  const need = TOOLS[tool].multi && tool === 'merge' ? 2 : 1;
+  $('go').disabled = files.length < need;
+}
+const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+$('list').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const i = +b.dataset.i, a = b.dataset.a;
+  if (a === 'del') files.splice(i,1);
+  else { const j = a === 'up' ? i-1 : i+1; if (j>=0 && j<files.length) [files[i],files[j]] = [files[j],files[i]]; }
+  render();
+};
+
+function addFiles(list){
+  const c = TOOLS[tool];
+  let incoming = [...list].filter(f => tool === 'images' ? f.type.startsWith('image/') : /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name));
+  if (!incoming.length) return say('That file type is not supported here. Choose ' + (tool==='images' ? 'image files.' : 'PDF files.'), true);
+  files = c.multi ? files.concat(incoming) : [incoming[0]];
+  say(''); render();
+}
+$('drop').onclick = () => $('file').click();
+$('drop').onkeydown = e => { if (e.key==='Enter' || e.key===' ') { e.preventDefault(); $('file').click(); } };
+$('file').onchange = e => { addFiles(e.target.files); e.target.value = ''; };
+['dragenter','dragover'].forEach(ev => $('drop').addEventListener(ev, e => { e.preventDefault(); $('drop').classList.add('over'); }));
+['dragleave','drop'].forEach(ev => $('drop').addEventListener(ev, e => { e.preventDefault(); $('drop').classList.remove('over'); }));
+$('drop').addEventListener('drop', e => addFiles(e.dataTransfer.files));
+
+// "1-3, 5, 8-" -> zero-based page indexes
+function parseRanges(text, n){
+  const out = new Set();
+  for (const part of text.split(',').map(s => s.trim()).filter(Boolean)) {
+    const m = part.match(/^(\d*)\s*-\s*(\d*)$/) || part.match(/^(\d+)$/);
+    if (!m) throw new Error('Could not read "' + part + '". Use a format like 1-3, 5, 8-');
+    let a, b;
+    if (m.length === 2) a = b = +m[1];
+    else { a = m[1] ? +m[1] : 1; b = m[2] ? +m[2] : n; }
+    if (a < 1 || b > n || a > b) throw new Error('Pages must be between 1 and ' + n + ' (check "' + part + '").');
+    for (let p = a; p <= b; p++) out.add(p-1);
+  }
+  if (!out.size) throw new Error('Enter at least one page number.');
+  return [...out].sort((x,y) => x-y);
+}
+
+const loadPdf = async f => PDFDocument.load(await f.arrayBuffer(), { ignoreEncryption:false });
+
+async function imageToBytes(f){
+  if (/^image\/(jpeg|png)$/.test(f.type)) return { bytes: new Uint8Array(await f.arrayBuffer()), png: f.type === 'image/png' };
+  const bmp = await createImageBitmap(f);
+  const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
+  c.getContext('2d').drawImage(bmp,0,0);
+  const blob = await new Promise(r => c.toBlob(r,'image/png'));
+  return { bytes: new Uint8Array(await blob.arrayBuffer()), png:true };
+}
+
+const RUN = {
+  async merge(){
+    const out = await PDFDocument.create();
+    for (const f of files) {
+      const src = await loadPdf(f);
+      (await out.copyPages(src, src.getPageIndices())).forEach(p => out.addPage(p));
+    }
+    return [out, 'merged.pdf'];
+  },
+  async split(){
+    const src = await loadPdf(files[0]), n = src.getPageCount();
+    const picked = parseRanges($('ranges').value, n);
+    const keep = $('mode').value === 'keep' ? picked : src.getPageIndices().filter(i => !picked.includes(i));
+    if (!keep.length) throw new Error('That would remove every page. Keep at least one.');
+    const out = await PDFDocument.create();
+    (await out.copyPages(src, keep)).forEach(p => out.addPage(p));
+    return [out, 'pages.pdf'];
+  },
+  async rotate(){
+    const doc = await loadPdf(files[0]), add = +$('angle').value;
+    doc.getPages().forEach(p => p.setRotation(degrees((p.getRotation().angle + add) % 360)));
+    return [doc, 'rotated.pdf'];
+  },
+  async images(){
+    const out = await PDFDocument.create();
+    for (const f of files) {
+      const { bytes, png } = await imageToBytes(f);
+      const img = png ? await out.embedPng(bytes) : await out.embedJpg(bytes);
+      out.addPage([img.width, img.height]).drawImage(img, { x:0, y:0, width:img.width, height:img.height });
+    }
+    return [out, 'images.pdf'];
+  }
+};
+
+$('go').onclick = async () => {
+  $('go').disabled = true; say('Working…');
+  try {
+    const [doc, name] = await RUN[tool]();
+    const bytes = await doc.save();
+    const url = URL.createObjectURL(new Blob([bytes], { type:'application/pdf' }));
+    const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    say('Done. ' + doc.getPageCount() + ' pages, ' + size(bytes.length) + '. If the download did not start, <a href="' + url + '" download="' + name + '">save ' + name + '</a>.');
+  } catch (err) {
+    say(/encrypt/i.test(err.message) ? 'This PDF is password-protected. Remove the password first, then try again.' : esc(err.message || 'Something went wrong with that file.'), true);
+  }
+  render();
+};
+
+setTool('merge');
+</script>
+</body>
+</html>
